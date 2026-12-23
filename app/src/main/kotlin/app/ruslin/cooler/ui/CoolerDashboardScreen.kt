@@ -67,6 +67,7 @@ fun CoolerDashboardScreen(
     onFanSpeedChange: (Int) -> Unit,
     onSetTurbo: (Boolean) -> Unit,
     onSmartGuardChange: (SmartGuardConfig) -> Unit,
+    onRememberLastSetupChange: (Boolean) -> Unit,
     onSelectLedMode: (LedMode) -> Unit,
     onLedColorChange: (Int, Int, Int) -> Unit,
     onLedBrightnessChange: (Int) -> Unit,
@@ -263,6 +264,7 @@ fun CoolerDashboardScreen(
                     currentMode = state.status.mode,
                     fanPct = state.status.fanPct,
                     smartGuard = state.smartGuard,
+                    rememberLastSetup = state.rememberLastSetup,
                     onSelectMode = onSelectMode,
                     onFanSpeedChange = onFanSpeedChange,
                     onRequestTurbo = { enable ->
@@ -273,6 +275,7 @@ fun CoolerDashboardScreen(
                         }
                     },
                     onSmartGuardChange = onSmartGuardChange,
+                    onRememberLastSetupChange = onRememberLastSetupChange,
                 )
 
                 // RGB LED mode selector, HSV color wheel, and brightness

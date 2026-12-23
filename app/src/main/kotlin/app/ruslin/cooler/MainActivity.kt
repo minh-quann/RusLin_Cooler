@@ -55,6 +55,7 @@ class MainActivity : ComponentActivity() {
                 onFanSpeedChange = { pct -> CoolerBleManager.setFanSpeed(pct) },
                 onSetTurbo = { enable -> CoolerBleManager.setTurbo(enable) },
                 onSmartGuardChange = { cfg -> CoolerBleManager.updateSmartGuard(cfg) },
+                onRememberLastSetupChange = { enabled -> CoolerBleManager.setRememberLastSetup(enabled) },
                 onSelectLedMode = { mode -> CoolerBleManager.setLedMode(mode) },
                 onLedColorChange = { r, g, b -> CoolerBleManager.setLedColor(r, g, b) },
                 onLedBrightnessChange = { pct -> CoolerBleManager.setLedBrightness(pct) },

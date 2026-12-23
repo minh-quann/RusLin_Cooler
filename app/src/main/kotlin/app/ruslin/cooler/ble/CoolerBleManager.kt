@@ -58,6 +58,19 @@ object CoolerBleManager {
     private const val PREFS_NAME = "ruslin_cooler_prefs"
     private const val KEY_LAST_ADDR = "last_device_address"
     private const val KEY_LAST_NAME = "last_device_name"
+    private const val KEY_REMEMBER_SETUP = "remember_last_setup"
+    private const val KEY_HAS_SAVED_SETUP = "has_saved_setup"
+    private const val KEY_POWER_ON = "setup_power_on"
+    private const val KEY_MODE_CODE = "setup_mode_code"
+    private const val KEY_FAN_PCT = "setup_fan_pct"
+    private const val KEY_LED_MODE_CODE = "setup_led_mode_code"
+    private const val KEY_LED_BRIGHT = "setup_led_brightness"
+    private const val KEY_LED_R = "setup_led_r"
+    private const val KEY_LED_G = "setup_led_g"
+    private const val KEY_LED_B = "setup_led_b"
+    private const val KEY_SMART_ENABLED = "setup_smart_enabled"
+    private const val KEY_SMART_TARGET_C = "setup_smart_target_c"
+    private const val KEY_SMART_ANTI_COND = "setup_smart_anti_cond"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val seqCounter = AtomicInteger(1)
@@ -80,8 +93,68 @@ object CoolerBleManager {
     fun init(context: Context) {
         if (appContext != null) return
         appContext = context.applicationContext
+        loadSavedSetup(context.applicationContext)
         startWriterLoop()
         startPhoneTempMonitorLoop()
+    }
+
+    private fun loadSavedSetup(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val remember = prefs.getBoolean(KEY_REMEMBER_SETUP, true)
+        val hasSaved = prefs.getBoolean(KEY_HAS_SAVED_SETUP, false)
+        if (!hasSaved) {
+            _uiState.update { it.copy(rememberLastSetup = remember) }
+            return
+        }
+        val powerOn = prefs.getBoolean(KEY_POWER_ON, true)
+        val mode = CoolerMode.fromCode(prefs.getInt(KEY_MODE_CODE, CoolerMode.L3.code))
+        val fanPct = prefs.getInt(KEY_FAN_PCT, 50).coerceIn(0, 100)
+        val ledMode = LedMode.fromCode(prefs.getInt(KEY_LED_MODE_CODE, LedMode.RAINBOW.code))
+        val ledBright = prefs.getInt(KEY_LED_BRIGHT, 100).coerceIn(0, 100)
+        if (ledBright > 0) lastNonZeroBrightness = ledBright
+        val ledR = prefs.getInt(KEY_LED_R, 0x38).coerceIn(0, 255)
+        val ledG = prefs.getInt(KEY_LED_G, 0xBD).coerceIn(0, 255)
+        val ledB = prefs.getInt(KEY_LED_B, 0xF8).coerceIn(0, 255)
+        val smartCfg = SmartGuardConfig(
+            enabled = prefs.getBoolean(KEY_SMART_ENABLED, false),
+            targetPhoneC = prefs.getInt(KEY_SMART_TARGET_C, 36).coerceIn(28, 45),
+            antiCondensation = prefs.getBoolean(KEY_SMART_ANTI_COND, true),
+        )
+        _uiState.update { state ->
+            state.copy(
+                rememberLastSetup = remember,
+                status = state.status.copy(powerOn = powerOn, mode = mode, fanPct = fanPct),
+                led = state.led.copy(
+                    brightness = ledBright,
+                    mode = ledMode,
+                    r = ledR,
+                    g = ledG,
+                    b = ledB,
+                ),
+                smartGuard = smartCfg,
+            )
+        }
+    }
+
+    private fun saveCurrentSetup() {
+        val ctx = appContext ?: return
+        val state = _uiState.value
+        ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_REMEMBER_SETUP, state.rememberLastSetup)
+            .putBoolean(KEY_HAS_SAVED_SETUP, true)
+            .putBoolean(KEY_POWER_ON, state.status.powerOn)
+            .putInt(KEY_MODE_CODE, state.status.mode.code)
+            .putInt(KEY_FAN_PCT, state.status.fanPct)
+            .putInt(KEY_LED_MODE_CODE, state.led.mode.code)
+            .putInt(KEY_LED_BRIGHT, state.led.brightness)
+            .putInt(KEY_LED_R, state.led.r)
+            .putInt(KEY_LED_G, state.led.g)
+            .putInt(KEY_LED_B, state.led.b)
+            .putBoolean(KEY_SMART_ENABLED, state.smartGuard.enabled)
+            .putInt(KEY_SMART_TARGET_C, state.smartGuard.targetPhoneC)
+            .putBoolean(KEY_SMART_ANTI_COND, state.smartGuard.antiCondensation)
+            .apply()
     }
 
     private fun nextSeq(): Int = seqCounter.getAndIncrement() and 0xFF
@@ -338,7 +411,39 @@ object CoolerBleManager {
     private fun onReadyForPolling() {
         _uiState.update { it.copy(connectionState = ConnectionState.CONNECTED, lastError = null) }
         appContext?.let { CoolerForegroundService.start(it) }
-        startPollingLoop()
+        scope.launch {
+            val ctx = appContext
+            val hasSaved = ctx?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                ?.getBoolean(KEY_HAS_SAVED_SETUP, false) == true
+            if (_uiState.value.rememberLastSetup && hasSaved) {
+                applySavedSetupOnConnect()
+                delay(300L)
+            }
+            startPollingLoop()
+        }
+    }
+
+    private fun applySavedSetupOnConnect() {
+        val devId = activeDeviceId ?: return
+        val state = _uiState.value
+        enqueueFrame(CoolerNative.buildSetPower(devId, nextSeq(), nextTs(), state.status.powerOn))
+        enqueueFrame(CoolerNative.buildSetMode(devId, nextSeq(), nextTs(), state.status.mode))
+        if (state.status.mode == CoolerMode.CUSTOM) {
+            enqueueFrame(CoolerNative.buildSetFan(devId, nextSeq(), nextTs(), state.status.fanPct))
+        }
+        enqueueFrame(
+            CoolerNative.buildSetLed(
+                devId = devId,
+                seq = nextSeq(),
+                ts = nextTs(),
+                brightness = state.led.brightness,
+                ledMode = state.led.mode,
+                speed = state.led.speed,
+                r = state.led.r,
+                g = state.led.g,
+                b = state.led.b,
+            ),
+        )
     }
 
     private fun handleIncomingNotification(bytes: ByteArray) {
@@ -452,12 +557,14 @@ object CoolerBleManager {
         val devId = activeDeviceId ?: return
         enqueueFrame(CoolerNative.buildSetPower(devId, nextSeq(), nextTs(), on))
         _uiState.update { it.copy(status = it.status.copy(powerOn = on)) }
+        saveCurrentSetup()
     }
 
     fun setMode(mode: CoolerMode) {
         val devId = activeDeviceId ?: return
         enqueueFrame(CoolerNative.buildSetMode(devId, nextSeq(), nextTs(), mode))
         _uiState.update { it.copy(status = it.status.copy(mode = mode)) }
+        saveCurrentSetup()
     }
 
     fun setFanSpeed(pct: Int) {
@@ -470,6 +577,7 @@ object CoolerBleManager {
         _uiState.update {
             it.copy(status = it.status.copy(mode = CoolerMode.CUSTOM, fanPct = clamped))
         }
+        saveCurrentSetup()
     }
 
     fun setTurbo(enabled: Boolean) {
@@ -543,6 +651,7 @@ object CoolerBleManager {
                 ),
             )
         }
+        saveCurrentSetup()
     }
 
     fun updateSmartGuard(config: SmartGuardConfig) {
@@ -550,5 +659,17 @@ object CoolerBleManager {
             CoolerNative.resetSmartControl()
         }
         _uiState.update { it.copy(smartGuard = config) }
+        saveCurrentSetup()
+    }
+
+    fun setRememberLastSetup(enabled: Boolean) {
+        _uiState.update { it.copy(rememberLastSetup = enabled) }
+        appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()
+            ?.putBoolean(KEY_REMEMBER_SETUP, enabled)
+            ?.apply()
+        if (enabled) {
+            saveCurrentSetup()
+        }
     }
 }

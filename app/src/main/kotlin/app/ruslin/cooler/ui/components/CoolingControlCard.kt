@@ -44,10 +44,12 @@ fun CoolingControlCard(
     currentMode: CoolerMode,
     fanPct: Int,
     smartGuard: SmartGuardConfig,
+    rememberLastSetup: Boolean,
     onSelectMode: (CoolerMode) -> Unit,
     onFanSpeedChange: (Int) -> Unit,
     onRequestTurbo: (Boolean) -> Unit,
     onSmartGuardChange: (SmartGuardConfig) -> Unit,
+    onRememberLastSetupChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var sliderFan by remember(fanPct) { mutableFloatStateOf(fanPct.toFloat()) }
@@ -222,6 +224,35 @@ fun CoolingControlCard(
                     appearance = appearance,
                 )
             }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Nhớ thiết lập lần cuối",
+                    color = appearance.ink,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = "Tự khôi phục chế độ, quạt & LED khi kết nối lại",
+                    color = appearance.secondaryInk,
+                    fontSize = 12.sp,
+                )
+            }
+            LiquidToggle(
+                checked = rememberLastSetup,
+                onCheckedChange = onRememberLastSetupChange,
+                backdrop = cardBackdrop,
+                accentColor = CoolerPalette.ArcticCyan,
+                appearance = appearance,
+            )
         }
     }
 }

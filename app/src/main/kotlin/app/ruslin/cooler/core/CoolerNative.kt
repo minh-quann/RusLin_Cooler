@@ -92,6 +92,7 @@ data class CoolerUiState(
     val led: LedState = LedState(),
     val phoneThermal: PhoneThermalState = PhoneThermalState(),
     val smartGuard: SmartGuardConfig = SmartGuardConfig(),
+    val rememberLastSetup: Boolean = true,
     val coolerHistory: List<Int> = emptyList(),
     val phoneHistoryDc: List<Int> = emptyList(),
     val scannedDevices: List<ScannedCoolerDevice> = emptyList(),
