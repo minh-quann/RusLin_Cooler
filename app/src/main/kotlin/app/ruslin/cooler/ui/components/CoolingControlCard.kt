@@ -241,7 +241,7 @@ fun CoolingControlCard(
                     fontWeight = FontWeight.Medium,
                 )
                 Text(
-                    text = "Tự khôi phục chế độ, quạt & LED khi kết nối lại",
+                    text = "Tự khôi phục chế độ, quạt & LED khi bật / kết nối lại",
                     color = appearance.secondaryInk,
                     fontSize = 12.sp,
                 )
