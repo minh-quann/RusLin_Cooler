@@ -557,7 +557,8 @@ fun Modifier.liquidGlass(
                 drawRect(currentStyle.surfaceColor)
             }
 
-            exportedBackdrop?.primaryEntry?.layer?.let { exported ->
+            exportedBackdrop?.primaryEntry?.let { entry ->
+                val exported = entry.layer
                 val exportSize = IntSize(
                     ceil(size.width).toInt().coerceAtLeast(1),
                     ceil(size.height).toInt().coerceAtLeast(1),
@@ -575,6 +576,9 @@ fun Modifier.liquidGlass(
                     if (currentStyle.surfaceColor.alpha > 0f) {
                         drawRect(currentStyle.surfaceColor)
                     }
+                }
+                if (!entry.hasRecorded) {
+                    entry.hasRecorded = true
                 }
             }
         }

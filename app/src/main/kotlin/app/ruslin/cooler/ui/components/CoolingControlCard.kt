@@ -26,6 +26,7 @@ import app.ruslin.glass.components.LiquidHeadingTab
 import app.ruslin.glass.components.LiquidSlider
 import app.ruslin.glass.components.LiquidToggle
 import app.ruslin.glass.core.GlassBackdrop
+import app.ruslin.glass.core.rememberGlassBackdrop
 import app.ruslin.glass.theme.RegularGlassAppearance
 import kotlin.math.roundToInt
 
@@ -51,10 +52,12 @@ fun CoolingControlCard(
 ) {
     var sliderFan by remember(fanPct) { mutableFloatStateOf(fanPct.toFloat()) }
     val isTurbo = currentMode == CoolerMode.CUSTOM && fanPct >= 98
+    val cardBackdrop = rememberGlassBackdrop()
 
     LiquidCard(
         backdrop = backdrop,
         appearance = appearance,
+        exportedBackdrop = cardBackdrop,
         modifier = modifier.fillMaxWidth(),
     ) {
         Text(
@@ -72,7 +75,7 @@ fun CoolingControlCard(
             onTabSelect = { key ->
                 CoolerMode.entries.firstOrNull { it.name == key }?.let(onSelectMode)
             },
-            backdrop = backdrop,
+            backdrop = cardBackdrop,
             flexTabs = true,
             appearance = appearance,
             accentColor = CoolerPalette.ArcticCyan,
@@ -103,7 +106,7 @@ fun CoolingControlCard(
             value = sliderFan,
             onValueChange = { sliderFan = it },
             onValueChangeFinished = { onFanSpeedChange(it.roundToInt()) },
-            backdrop = backdrop,
+            backdrop = cardBackdrop,
             valueRange = 0f..100f,
             accentColor = CoolerPalette.ArcticCyan,
             appearance = appearance,
@@ -132,7 +135,7 @@ fun CoolingControlCard(
             LiquidToggle(
                 checked = isTurbo,
                 onCheckedChange = onRequestTurbo,
-                backdrop = backdrop,
+                backdrop = cardBackdrop,
                 accentColor = CoolerPalette.DeepCobalt,
                 appearance = appearance,
             )
@@ -163,7 +166,7 @@ fun CoolingControlCard(
                 onCheckedChange = { enabled ->
                     onSmartGuardChange(smartGuard.copy(enabled = enabled))
                 },
-                backdrop = backdrop,
+                backdrop = cardBackdrop,
                 accentColor = CoolerPalette.EmeraldOk,
                 appearance = appearance,
             )
@@ -193,7 +196,7 @@ fun CoolingControlCard(
                 onValueChange = { target ->
                     onSmartGuardChange(smartGuard.copy(targetPhoneC = target.roundToInt()))
                 },
-                backdrop = backdrop,
+                backdrop = cardBackdrop,
                 valueRange = 28f..45f,
                 accentColor = CoolerPalette.EmeraldOk,
                 appearance = appearance,
@@ -214,7 +217,7 @@ fun CoolingControlCard(
                     onCheckedChange = { anti ->
                         onSmartGuardChange(smartGuard.copy(antiCondensation = anti))
                     },
-                    backdrop = backdrop,
+                    backdrop = cardBackdrop,
                     accentColor = CoolerPalette.FrostTeal,
                     appearance = appearance,
                 )

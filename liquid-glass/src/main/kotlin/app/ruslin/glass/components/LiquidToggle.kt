@@ -183,11 +183,24 @@ fun LiquidToggle(
         Box(
             modifier = Modifier
                 .backdropSource(trackBackdrop, enabled = { drag.pressProgress > 0.001f })
-                .clip(CapsuleShape)
-                .drawBehind {
-                    val f = drag.value.coerceIn(0f, 1f)
-                    drawRect(lerp(effectiveTrackColor, effectiveAccentColor, f))
-                }
+                .liquidGlass(
+                    backdrop = backdrop,
+                    shape = { CapsuleShape },
+                    style = {
+                        val f = drag.value.coerceIn(0f, 1f)
+                        LiquidGlassStyle(
+                            blurRadius = 2.dp,
+                            refractionHeight = 6.dp,
+                            refractionAmount = 10.dp,
+                            chromaticAberration = false,
+                            surfaceColor = lerp(effectiveTrackColor, effectiveAccentColor, f),
+                            highlightColor = appearance.highlight.copy(alpha = 0.45f),
+                            innerShadowRadius = 3.dp,
+                            innerShadowOffsetY = 1.dp,
+                            innerShadowColor = Color.Black.copy(alpha = 0.22f),
+                        )
+                    },
+                )
                 .size(width = trackWidth, height = trackHeight),
         )
 

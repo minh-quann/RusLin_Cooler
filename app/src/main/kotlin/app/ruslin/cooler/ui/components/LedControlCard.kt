@@ -41,6 +41,7 @@ import app.ruslin.glass.components.LiquidButton
 import app.ruslin.glass.components.LiquidCard
 import app.ruslin.glass.components.LiquidSlider
 import app.ruslin.glass.core.GlassBackdrop
+import app.ruslin.glass.core.rememberGlassBackdrop
 import app.ruslin.glass.theme.RegularGlassAppearance
 import kotlin.math.PI
 import kotlin.math.atan2
@@ -73,10 +74,12 @@ fun LedControlCard(
     modifier: Modifier = Modifier,
 ) {
     var brightnessSlider by remember(led.brightness) { mutableFloatStateOf(led.brightness.toFloat()) }
+    val cardBackdrop = rememberGlassBackdrop()
 
     LiquidCard(
         backdrop = backdrop,
         appearance = appearance,
+        exportedBackdrop = cardBackdrop,
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
@@ -112,7 +115,7 @@ fun LedControlCard(
                     val selected = led.mode == mode
                     LiquidButton(
                         onClick = { onSelectMode(mode) },
-                        backdrop = backdrop,
+                        backdrop = cardBackdrop,
                         tint = if (selected) CoolerPalette.ArcticCyan else Color.Unspecified,
                         appearance = appearance,
                         contentPadding = PaddingValues(horizontal = 8.dp),
@@ -183,7 +186,7 @@ fun LedControlCard(
             value = brightnessSlider,
             onValueChange = { brightnessSlider = it },
             onValueChangeFinished = { onBrightnessChange(it.roundToInt()) },
-            backdrop = backdrop,
+            backdrop = cardBackdrop,
             valueRange = 0f..100f,
             accentColor = Color(led.r, led.g, led.b),
             appearance = appearance,

@@ -1,6 +1,5 @@
 package app.ruslin.cooler.ui.components
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -8,13 +7,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -25,6 +23,8 @@ import app.ruslin.cooler.ui.theme.CoolerPalette
 import app.ruslin.glass.components.LiquidBottomSheet
 import app.ruslin.glass.components.LiquidButton
 import app.ruslin.glass.components.LiquidModalPosition
+import app.ruslin.glass.components.LiquidSurface
+import app.ruslin.glass.core.ContinuousRoundedRectangle
 import app.ruslin.glass.core.GlassBackdrop
 import app.ruslin.glass.theme.RegularGlassAppearance
 
@@ -44,12 +44,22 @@ fun DevicePickerSheet(
         onDismiss = onDismiss,
         backdrop = backdrop,
         position = LiquidModalPosition.Bottom,
+        cornerRadius = 28.dp,
+        surfaceColor = Color(0xFF1C1C1E).copy(alpha = 0.72f),
+        blurRadius = 18.dp,
+        refractionHeight = 16.dp,
+        refractionAmount = 32.dp,
+        showDragHandle = true,
+        enableDragToDismiss = true,
+        horizontalPadding = 12.dp,
+        bottomPadding = 12.dp,
         appearance = appearance,
     ) { sheetBackdrop ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -99,39 +109,48 @@ fun DevicePickerSheet(
                 )
             } else {
                 devices.forEach { dev ->
-                    Row(
+                    LiquidSurface(
+                        backdrop = sheetBackdrop,
+                        shape = ContinuousRoundedRectangle(16.dp),
+                        appearance = appearance,
+                        blurRadius = 6.dp,
+                        refractionHeight = 10.dp,
+                        refractionAmount = 18.dp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 4.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color.White.copy(alpha = 0.08f))
                             .clickable {
                                 onConnectDevice(dev)
                                 onDismiss()
-                            }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                            },
                     ) {
-                        Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column {
+                                Text(
+                                    text = dev.name,
+                                    color = appearance.ink,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = dev.address,
+                                    color = appearance.secondaryInk,
+                                    fontSize = 12.sp,
+                                )
+                            }
                             Text(
-                                text = dev.name,
-                                color = appearance.ink,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = dev.address,
-                                color = appearance.secondaryInk,
-                                fontSize = 12.sp,
+                                text = "${dev.rssi} dBm",
+                                color = CoolerPalette.ArcticCyan,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
                             )
                         }
-                        Text(
-                            text = "${dev.rssi} dBm",
-                            color = CoolerPalette.ArcticCyan,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
                     }
                 }
             }
