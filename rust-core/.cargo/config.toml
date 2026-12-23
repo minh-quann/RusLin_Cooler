@@ -1,0 +1,7 @@
+# Configure Android NDK r28 clang linker and 16KB ELF page size alignment (0x4000)
+[target.aarch64-linux-android]
+linker = "/home/quan/Android/Sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang"
+rustflags = [
+    "-C", "link-arg=-Wl,-z,max-page-size=16384",
+    "-C", "link-arg=-Wl,-z,common-page-size=16384",
+]
