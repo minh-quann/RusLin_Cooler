@@ -14,6 +14,9 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.os.Build
 import android.os.SystemClock
 import app.ruslin.cooler.core.ConnectionState
@@ -324,6 +327,14 @@ object CoolerBleManager {
         }
     }
 
+    private fun readPhoneThermalWithFallback(): app.ruslin.cooler.core.PhoneThermalState {
+        val native = CoolerNative.readPhoneTemps()
+        if (native.batteryTempDc > 0) return native
+        val ctx = appContext ?: return native
+        val intent = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val battDc = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
+        return native.copy(batteryTempDc = battDc.coerceAtLeast(0))
+    }
     private fun onReadyForPolling() {
         _uiState.update { it.copy(connectionState = ConnectionState.CONNECTED, lastError = null) }
         appContext?.let { CoolerForegroundService.start(it) }
@@ -333,7 +344,7 @@ object CoolerBleManager {
     private fun handleIncomingNotification(bytes: ByteArray) {
         when (val pkt = CoolerNative.decodeFrame(bytes)) {
             is DecodedBlePacket.Status -> {
-                val phone = CoolerNative.readPhoneTemps()
+                val phone = readPhoneThermalWithFallback()
                 CoolerNative.pushTempSample(pkt.status.tempC, phone.maxTempDc)
                 val cHist = CoolerNative.getCoolerHistory()
                 val pHist = CoolerNative.getPhoneHistory()
@@ -394,7 +405,7 @@ object CoolerBleManager {
         scope.launch {
             while (isActive) {
                 if (_uiState.value.connectionState != ConnectionState.CONNECTED) {
-                    val temps = CoolerNative.readPhoneTemps()
+                    val temps = readPhoneThermalWithFallback()
                     _uiState.update { it.copy(phoneThermal = temps) }
                 }
                 delay(2000L)

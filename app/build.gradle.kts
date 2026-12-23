@@ -18,19 +18,21 @@ android {
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-
-        ndk {
-            abiFilters += "arm64-v8a"
-        }
     }
 
     buildTypes {
         debug {
             isMinifyEnabled = false
+            ndk {
+                abiFilters += listOf("arm64-v8a", "x86_64")
+            }
         }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            ndk {
+                abiFilters += "arm64-v8a"
+            }
             optimization {
                 enable = true
             }
@@ -55,12 +57,25 @@ android {
     }
 }
 
-// Compile Rust native core per variant into arm64-v8a jniLibs
+// Compile Rust native core per variant (arm64-v8a + x86_64 for debug, arm64-v8a for release)
 android.sourceSets.getByName("main").jniLibs.directories.clear()
 for (buildType in listOf("debug", "release")) {
     val variant = buildType.replaceFirstChar(Char::uppercaseChar)
-    val output = layout.buildDirectory.dir("generated/rustJniLibsArm64/$buildType")
+    val output = layout.buildDirectory.dir("generated/rustJniLibs/$buildType")
     val rustDir = rootProject.layout.projectDirectory.dir("rust-core")
+    val buildScript = if (buildType == "debug") {
+        """
+        "${'$'}1" build --release --locked --target aarch64-linux-android
+        install -Dm644 "${'$'}CARGO_TARGET_DIR/aarch64-linux-android/release/libcooler_core.so" "${'$'}2/arm64-v8a/libcooler_core.so"
+        "${'$'}1" build --release --locked --target x86_64-linux-android
+        install -Dm644 "${'$'}CARGO_TARGET_DIR/x86_64-linux-android/release/libcooler_core.so" "${'$'}2/x86_64/libcooler_core.so"
+        """.trimIndent()
+    } else {
+        """
+        "${'$'}1" build --release --locked --target aarch64-linux-android
+        install -Dm644 "${'$'}CARGO_TARGET_DIR/aarch64-linux-android/release/libcooler_core.so" "${'$'}2/arm64-v8a/libcooler_core.so"
+        """.trimIndent()
+    }
     val nativeTask = tasks.register<Exec>("build${variant}RustCore") {
         workingDir = rustDir.asFile
         inputs.files(rustDir.file("Cargo.toml"), rustDir.file("Cargo.lock"), rustDir.file(".cargo/config.toml"))
@@ -68,16 +83,7 @@ for (buildType in listOf("debug", "release")) {
         outputs.dir(output)
         environment("CARGO_TARGET_DIR", layout.buildDirectory.dir("rustTarget/$buildType").get().asFile.absolutePath)
         val cargo = File(System.getProperty("user.home"), ".cargo/bin/cargo").absolutePath
-        commandLine(
-            "bash", "-eu", "-c",
-            """
-            "${'$'}1" build --release --locked --target aarch64-linux-android
-            install -Dm644 "${'$'}CARGO_TARGET_DIR/aarch64-linux-android/release/libcooler_core.so" "${'$'}2/arm64-v8a/libcooler_core.so"
-            """.trimIndent(),
-            "build-cooler-native",
-            cargo,
-            output.get().asFile.absolutePath,
-        )
+        commandLine("bash", "-eu", "-c", buildScript, "build-cooler-native", cargo, output.get().asFile.absolutePath)
     }
     android.sourceSets.getByName(buildType).jniLibs.directories.add(output.get().asFile.absolutePath)
     tasks.configureEach {
