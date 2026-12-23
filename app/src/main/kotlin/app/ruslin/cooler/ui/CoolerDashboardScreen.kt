@@ -88,7 +88,7 @@ fun CoolerDashboardScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .backdropSource(screenBackdrop),
+                .backdropSource(screenBackdrop, enabled = { showScanner || showTurboConfirm }),
         ) {
             Box(
                 modifier = Modifier

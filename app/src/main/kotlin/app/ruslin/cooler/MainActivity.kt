@@ -13,7 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
-import app.ruslin.cooler.ble.CoolerBleManager
+import app.ruslin.cooler.ble.CoolerServiceClient
 import app.ruslin.cooler.ui.CoolerDashboardScreen
 
 class MainActivity : ComponentActivity() {
@@ -21,52 +21,53 @@ class MainActivity : ComponentActivity() {
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) { results ->
+    ) { _ ->
         hasBlePermissions = checkBlePermissions()
         if (hasBlePermissions) {
-            autoConnectOnLaunch()
+            CoolerServiceClient.bind(this, autoConnect = true)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        CoolerBleManager.init(this)
-
         hasBlePermissions = checkBlePermissions()
-        if (hasBlePermissions) {
-            autoConnectOnLaunch()
-        } else {
+        if (!hasBlePermissions) {
             requestRequiredPermissions()
         }
 
         setContent {
-            val state by CoolerBleManager.uiState.collectAsState()
+            val state by CoolerServiceClient.uiState.collectAsState()
             CoolerDashboardScreen(
                 state = state,
                 hasBlePermissions = hasBlePermissions,
                 onRequestPermissions = { requestRequiredPermissions() },
-                onStartScan = { CoolerBleManager.startScan(autoConnectFirst = false) },
-                onConnectDevice = { dev -> CoolerBleManager.connect(dev.address, dev.name) },
-                onDisconnect = { CoolerBleManager.disconnect() },
-                onTogglePower = { on -> CoolerBleManager.setPower(on) },
-                onToggleDnd = { dnd -> CoolerBleManager.setDndLightOff(dnd) },
-                onSelectMode = { mode -> CoolerBleManager.setMode(mode) },
-                onFanSpeedChange = { pct -> CoolerBleManager.setFanSpeed(pct) },
-                onSetTurbo = { enable -> CoolerBleManager.setTurbo(enable) },
-                onSmartGuardChange = { cfg -> CoolerBleManager.updateSmartGuard(cfg) },
-                onRememberLastSetupChange = { enabled -> CoolerBleManager.setRememberLastSetup(enabled) },
-                onSelectLedMode = { mode -> CoolerBleManager.setLedMode(mode) },
-                onLedColorChange = { r, g, b -> CoolerBleManager.setLedColor(r, g, b) },
-                onLedBrightnessChange = { pct -> CoolerBleManager.setLedBrightness(pct) },
+                onStartScan = { CoolerServiceClient.startScan(autoConnectFirst = false) },
+                onConnectDevice = { dev -> CoolerServiceClient.connect(dev.address, dev.name) },
+                onDisconnect = { CoolerServiceClient.disconnect() },
+                onTogglePower = { on -> CoolerServiceClient.setPower(on) },
+                onToggleDnd = { dnd -> CoolerServiceClient.setDndLightOff(dnd) },
+                onSelectMode = { mode -> CoolerServiceClient.setMode(mode) },
+                onFanSpeedChange = { pct -> CoolerServiceClient.setFanSpeed(pct) },
+                onSetTurbo = { enable -> CoolerServiceClient.setTurbo(enable) },
+                onSmartGuardChange = { cfg -> CoolerServiceClient.updateSmartGuard(cfg) },
+                onRememberLastSetupChange = { enabled -> CoolerServiceClient.setRememberLastSetup(enabled) },
+                onSelectLedMode = { mode -> CoolerServiceClient.setLedMode(mode) },
+                onLedColorChange = { r, g, b -> CoolerServiceClient.setLedColor(r, g, b) },
+                onLedBrightnessChange = { pct -> CoolerServiceClient.setLedBrightness(pct) },
             )
         }
     }
 
-    private fun autoConnectOnLaunch() {
-        if (!CoolerBleManager.reconnectLast(this)) {
-            CoolerBleManager.startScan(autoConnectFirst = true)
-        }
+    override fun onStart() {
+        super.onStart()
+        hasBlePermissions = checkBlePermissions()
+        CoolerServiceClient.bind(this, autoConnect = hasBlePermissions)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        CoolerServiceClient.unbind()
     }
 
     private fun checkBlePermissions(): Boolean {
