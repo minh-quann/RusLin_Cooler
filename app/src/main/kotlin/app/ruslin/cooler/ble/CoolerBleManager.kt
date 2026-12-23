@@ -25,6 +25,7 @@ import app.ruslin.cooler.core.CoolerNative
 import app.ruslin.cooler.core.CoolerUiState
 import app.ruslin.cooler.core.DecodedBlePacket
 import app.ruslin.cooler.core.LedMode
+import app.ruslin.cooler.core.PhoneThermalState
 import app.ruslin.cooler.core.ScannedCoolerDevice
 import app.ruslin.cooler.core.SmartGuardConfig
 import app.ruslin.cooler.service.CoolerForegroundService
@@ -45,8 +46,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Singleton BLE GATT manager for Kiri TH28 Pro Max (`DS*`) coolers.
- * Handles discovery, Nordic UART Service connection, serialized writes,
- * 1s telemetry polling, and Rust-driven Smart Thermal Guard control.
+ * Runs inside the lightweight `:ble` process to minimize background RAM usage,
+ * and supports fast active scan + pending low-power GATT auto-reconnect.
  */
 @SuppressLint("MissingPermission")
 object CoolerBleManager {
@@ -85,9 +86,17 @@ object CoolerBleManager {
     private var activeDeviceId: ByteArray? = null
     private var lastNonZeroBrightness: Int = 100
 
+    @Volatile
+    private var uiForeground: Boolean = false
+
+    @Volatile
+    private var userInitiatedDisconnect: Boolean = false
+
     private var scanJob: Job? = null
     private var pollJob: Job? = null
     private var writerJob: Job? = null
+    private var phoneMonitorJob: Job? = null
+    private var reconnectJob: Job? = null
     private var activeScanCallback: ScanCallback? = null
 
     fun init(context: Context) {
@@ -95,15 +104,40 @@ object CoolerBleManager {
         appContext = context.applicationContext
         loadSavedSetup(context.applicationContext)
         startWriterLoop()
-        startPhoneTempMonitorLoop()
+    }
+
+    fun setUiForeground(foreground: Boolean) {
+        uiForeground = foreground
+        if (foreground) {
+            startPhoneTempMonitorLoop()
+            if (_uiState.value.connectionState == ConnectionState.CONNECTED) {
+                _uiState.update {
+                    it.copy(
+                        coolerHistory = CoolerNative.getCoolerHistory(),
+                        phoneHistoryDc = CoolerNative.getPhoneHistory(),
+                    )
+                }
+            }
+        } else {
+            phoneMonitorJob?.cancel()
+            phoneMonitorJob = null
+        }
     }
 
     private fun loadSavedSetup(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val remember = prefs.getBoolean(KEY_REMEMBER_SETUP, true)
         val hasSaved = prefs.getBoolean(KEY_HAS_SAVED_SETUP, false)
+        val lastAddr = prefs.getString(KEY_LAST_ADDR, null)
+        val lastName = prefs.getString(KEY_LAST_NAME, null)
         if (!hasSaved) {
-            _uiState.update { it.copy(rememberLastSetup = remember) }
+            _uiState.update {
+                it.copy(
+                    rememberLastSetup = remember,
+                    deviceAddress = lastAddr,
+                    deviceName = lastName,
+                )
+            }
             return
         }
         val powerOn = prefs.getBoolean(KEY_POWER_ON, true)
@@ -122,6 +156,8 @@ object CoolerBleManager {
         )
         _uiState.update { state ->
             state.copy(
+                deviceAddress = lastAddr,
+                deviceName = lastName,
                 rememberLastSetup = remember,
                 status = state.status.copy(powerOn = powerOn, mode = mode, fanPct = fanPct),
                 led = state.led.copy(
@@ -181,14 +217,55 @@ object CoolerBleManager {
             ?.apply()
     }
 
+    /**
+     * Automatically connects to the saved cooler (or any nearby `DS*` cooler):
+     * runs a fast 4-second low-latency scan first, then falls back to Android's
+     * low-power pending GATT autoConnect (`autoConnect=true`) so plugging in the
+     * cooler connects automatically without user interaction.
+     */
+    fun autoConnect(context: Context) {
+        init(context)
+        userInitiatedDisconnect = false
+        val cur = _uiState.value.connectionState
+        if (cur == ConnectionState.CONNECTED || cur == ConnectionState.CONNECTING) return
+
+        val saved = getLastSavedDevice(context)
+        startScanInternal(
+            autoConnectFirst = true,
+            preferredAddress = saved?.first,
+            timeoutMs = 4_000L,
+            onTimeoutWithoutDevice = {
+                if (!userInitiatedDisconnect && saved != null && gatt == null) {
+                    connect(saved.first, saved.second, autoReconnect = true)
+                }
+            },
+        )
+    }
+
     fun reconnectLast(context: Context): Boolean {
         init(context)
         val (addr, name) = getLastSavedDevice(context) ?: return false
-        connect(addr, name)
+        userInitiatedDisconnect = false
+        connect(addr, name, autoReconnect = false)
         return true
     }
 
     fun startScan(autoConnectFirst: Boolean = false) {
+        if (autoConnectFirst) userInitiatedDisconnect = false
+        startScanInternal(
+            autoConnectFirst = autoConnectFirst,
+            preferredAddress = appContext?.let { getLastSavedDevice(it)?.first },
+            timeoutMs = 10_000L,
+            onTimeoutWithoutDevice = null,
+        )
+    }
+
+    private fun startScanInternal(
+        autoConnectFirst: Boolean,
+        preferredAddress: String?,
+        timeoutMs: Long,
+        onTimeoutWithoutDevice: (() -> Unit)?,
+    ) {
         val btAdapter = adapter()
         if (btAdapter == null || !btAdapter.isEnabled) {
             _uiState.update { it.copy(lastError = "Bluetooth chưa bật") }
@@ -226,8 +303,11 @@ object CoolerBleManager {
                 }
 
                 if (autoConnectFirst && gatt == null) {
-                    stopScan()
-                    connect(dev.address, name)
+                    val isPreferred = preferredAddress == null || dev.address == preferredAddress
+                    if (isPreferred) {
+                        stopScan()
+                        connect(dev.address, name, autoReconnect = false)
+                    }
                 }
             }
 
@@ -247,8 +327,17 @@ object CoolerBleManager {
         scanner.startScan(null, settings, callback)
 
         scanJob = scope.launch {
-            delay(10_000L)
+            delay(timeoutMs)
+            val foundAny = _uiState.value.scannedDevices.isNotEmpty()
+            val firstFound = _uiState.value.scannedDevices.firstOrNull()
             stopScan()
+            if (autoConnectFirst && !userInitiatedDisconnect && gatt == null) {
+                if (foundAny && firstFound != null) {
+                    connect(firstFound.address, firstFound.name, autoReconnect = false)
+                } else {
+                    onTimeoutWithoutDevice?.invoke()
+                }
+            }
         }
     }
 
@@ -270,8 +359,12 @@ object CoolerBleManager {
         }
     }
 
-    fun connect(address: String, name: String) {
+    fun connect(address: String, name: String, autoReconnect: Boolean = false) {
         stopScan()
+        reconnectJob?.cancel()
+        reconnectJob = null
+        userInitiatedDisconnect = false
+
         val ctx = appContext ?: return
         val btAdapter = adapter() ?: return
         val parsedId = CoolerNative.parseDeviceId(name)
@@ -280,7 +373,7 @@ object CoolerBleManager {
             return
         }
 
-        disconnectInternal(keepError = false)
+        disconnectInternal(keepError = false, stopService = false)
         activeDeviceId = parsedId
         saveLastDevice(address, name)
 
@@ -294,14 +387,17 @@ object CoolerBleManager {
         }
 
         val device: BluetoothDevice = btAdapter.getRemoteDevice(address)
-        gatt = device.connectGatt(ctx, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        gatt = device.connectGatt(ctx, autoReconnect, gattCallback, BluetoothDevice.TRANSPORT_LE)
     }
 
     fun disconnect() {
-        disconnectInternal(keepError = false)
+        userInitiatedDisconnect = true
+        reconnectJob?.cancel()
+        reconnectJob = null
+        disconnectInternal(keepError = false, stopService = true)
     }
 
-    private fun disconnectInternal(keepError: Boolean) {
+    private fun disconnectInternal(keepError: Boolean, stopService: Boolean) {
         pollJob?.cancel()
         pollJob = null
         writeChar = null
@@ -316,7 +412,9 @@ object CoolerBleManager {
         }
         gatt = null
 
-        appContext?.let { CoolerForegroundService.stop(it) }
+        if (stopService) {
+            appContext?.let { CoolerForegroundService.stop(it) }
+        }
         _uiState.update { state ->
             state.copy(
                 connectionState = ConnectionState.DISCONNECTED,
@@ -333,8 +431,14 @@ object CoolerBleManager {
                 g.requestMtu(131)
                 g.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                disconnectInternal(keepError = status != BluetoothGatt.GATT_SUCCESS)
-                if (status != BluetoothGatt.GATT_SUCCESS) {
+                val shouldAutoRetry = !userInitiatedDisconnect
+                disconnectInternal(
+                    keepError = status != BluetoothGatt.GATT_SUCCESS && !shouldAutoRetry,
+                    stopService = !shouldAutoRetry,
+                )
+                if (shouldAutoRetry) {
+                    scheduleAutoReconnect()
+                } else if (status != BluetoothGatt.GATT_SUCCESS) {
                     _uiState.update { it.copy(lastError = "Mất kết nối BLE (status=$status)") }
                 }
             }
@@ -400,14 +504,18 @@ object CoolerBleManager {
         }
     }
 
-    private fun readPhoneThermalWithFallback(): app.ruslin.cooler.core.PhoneThermalState {
-        val native = CoolerNative.readPhoneTemps()
-        if (native.batteryTempDc > 0) return native
-        val ctx = appContext ?: return native
-        val intent = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val battDc = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
-        return native.copy(batteryTempDc = battDc.coerceAtLeast(0))
+    private fun scheduleAutoReconnect() {
+        val ctx = appContext ?: return
+        val (addr, name) = getLastSavedDevice(ctx) ?: return
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            delay(1_500L)
+            if (!userInitiatedDisconnect && gatt == null) {
+                connect(addr, name, autoReconnect = true)
+            }
+        }
     }
+
     private fun onReadyForPolling() {
         _uiState.update { it.copy(connectionState = ConnectionState.CONNECTED, lastError = null) }
         appContext?.let { CoolerForegroundService.start(it) }
@@ -446,13 +554,23 @@ object CoolerBleManager {
         )
     }
 
+    private fun readPhoneThermalWithFallback(): PhoneThermalState {
+        val native = CoolerNative.readPhoneTemps()
+        if (native.batteryTempDc > 0) return native
+        val ctx = appContext ?: return native
+        val intent = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val battDc = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
+        return native.copy(batteryTempDc = battDc.coerceAtLeast(0))
+    }
+
     private fun handleIncomingNotification(bytes: ByteArray) {
         when (val pkt = CoolerNative.decodeFrame(bytes)) {
             is DecodedBlePacket.Status -> {
                 val phone = readPhoneThermalWithFallback()
                 CoolerNative.pushTempSample(pkt.status.tempC, phone.maxTempDc)
-                val cHist = CoolerNative.getCoolerHistory()
-                val pHist = CoolerNative.getPhoneHistory()
+                // Skip allocating history arrays when the UI is in background
+                val cHist = if (uiForeground) CoolerNative.getCoolerHistory() else _uiState.value.coolerHistory
+                val pHist = if (uiForeground) CoolerNative.getPhoneHistory() else _uiState.value.phoneHistoryDc
                 _uiState.update { state ->
                     state.copy(
                         status = pkt.status,
@@ -499,21 +617,27 @@ object CoolerBleManager {
             while (isActive && _uiState.value.connectionState == ConnectionState.CONNECTED) {
                 val devId = activeDeviceId ?: break
                 enqueueFrame(CoolerNative.buildPollStatus(devId, nextSeq(), nextTs()))
-                delay(120L)
-                enqueueFrame(CoolerNative.buildPollLed(devId, nextSeq(), nextTs()))
-                delay(880L)
+                if (uiForeground) {
+                    delay(120L)
+                    enqueueFrame(CoolerNative.buildPollLed(devId, nextSeq(), nextTs()))
+                    delay(880L)
+                } else {
+                    val intervalMs = if (_uiState.value.smartGuard.enabled) 1_500L else 2_500L
+                    delay(intervalMs)
+                }
             }
         }
     }
 
     private fun startPhoneTempMonitorLoop() {
-        scope.launch {
-            while (isActive) {
+        if (phoneMonitorJob?.isActive == true) return
+        phoneMonitorJob = scope.launch {
+            while (isActive && uiForeground) {
                 if (_uiState.value.connectionState != ConnectionState.CONNECTED) {
                     val temps = readPhoneThermalWithFallback()
                     _uiState.update { it.copy(phoneThermal = temps) }
                 }
-                delay(2000L)
+                delay(2_000L)
             }
         }
     }
