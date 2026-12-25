@@ -82,7 +82,7 @@ fun ThermalHeroCard(
 
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    text = "CÔNG SUẤT (ƯỚC TÍNH)",
+                    text = "CÔNG SUẤT",
                     color = appearance.secondaryInk,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -93,7 +93,7 @@ fun ThermalHeroCard(
                     text = when {
                         !connected -> "--W"
                         !status.powerOn -> "0W"
-                        else -> "~${status.watts}W"
+                        else -> "${status.watts}W"
                     },
                     color = appearance.ink,
                     fontSize = 32.sp,

@@ -145,6 +145,7 @@ pub struct CoolerStatus {
     pub temp_c: i32,
     pub fan_pct: u8,
     pub voltage_dv: u8,
+    pub watts: Option<u16>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,11 +165,21 @@ pub enum DecodedFrame {
     Ack { cmd: u8, status: u8 },
 }
 
-/// Parses an RX `0xB1` status notification (20 bytes, truncated by firmware before checksum).
+/// Parses an RX `0xB1` status notification:
+/// - Full 22-byte frame (MTU >= 25): verifies checksum and reads exact hardware `watts` from `body[6..=7]`.
+/// - Truncated 20-byte frame fallback: parses without `watts` (`None`) so telemetry estimation can fill in.
 pub fn parse_status_frame(frame: &[u8]) -> Option<CoolerStatus> {
     if frame.len() < 19 || frame[0] != FRAME_HEADER || frame[1] != CMD_POLL_STATUS {
         return None;
     }
+    let watts = if frame.len() >= 22 {
+        if !verify_checksum(frame) {
+            return None;
+        }
+        Some(u16::from_be_bytes([frame[19], frame[20]]))
+    } else {
+        None
+    };
     let body = &frame[13..];
     Some(CoolerStatus {
         power_on: body[1] != 0,
@@ -176,6 +187,7 @@ pub fn parse_status_frame(frame: &[u8]) -> Option<CoolerStatus> {
         temp_c: (body[3] as i32) - TEMP_OFFSET_C,
         fan_pct: body[4].min(100),
         voltage_dv: body[5],
+        watts,
     })
 }
 
@@ -282,7 +294,21 @@ mod tests {
 
     #[test]
     fn test_real_captured_rx_frames() {
-        // Real 35W PD frame at -15C, fan 91%, voltage 14.8V (0x94)
+        // Full 22-byte 0xB1 frame from hardware: 12W (0x000C), 4C, L3, fan 0%, 14.2V (0x8E), chk=0xFF
+        let full_status = hex("6a b1 0a 03 00 00 31 68 0c 01 01 a5 64 03 01 13 44 00 8e 00 0c ff");
+        assert_eq!(
+            decode_frame(&full_status),
+            Some(DecodedFrame::Status(CoolerStatus {
+                power_on: true,
+                mode: MODE_L3,
+                temp_c: 4,
+                fan_pct: 0,
+                voltage_dv: 142,
+                watts: Some(12),
+            }))
+        );
+
+        // Truncated 20-byte fallback at -15C, fan 91%, voltage 14.8V (0x94)
         let pd_status = hex("6a b1 0a 03 00 00 31 68 0c 01 00 00 00 03 01 15 31 5b 94 00");
         assert_eq!(
             decode_frame(&pd_status),
@@ -292,6 +318,7 @@ mod tests {
                 temp_c: -15,
                 fan_pct: 91,
                 voltage_dv: 148,
+                watts: None,
             }))
         );
 

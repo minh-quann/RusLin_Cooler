@@ -119,6 +119,9 @@ object CoolerBleManager {
     private var restoringSetup: Boolean = false
 
     @Volatile
+    private var servicesDiscovered: Boolean = false
+
+    @Volatile
     private var uiForeground: Boolean = false
 
     @Volatile
@@ -429,6 +432,7 @@ object CoolerBleManager {
         }
 
         disconnectInternal(keepError = false, stopService = false)
+        servicesDiscovered = false
         activeDeviceId = parsedId
         saveLastDevice(address, name)
 
@@ -464,6 +468,7 @@ object CoolerBleManager {
         initialStatusProbe = null
         initialLedProbe?.cancel()
         initialLedProbe = null
+        servicesDiscovered = false
         CoolerNative.resetSmartControl()
         CoolerNative.clearTempHistory()
 
@@ -487,11 +492,26 @@ object CoolerBleManager {
         }
     }
 
+    private fun triggerDiscoverServicesOnce(g: BluetoothGatt) {
+        if (servicesDiscovered) return
+        servicesDiscovered = true
+        g.discoverServices()
+    }
+
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                g.requestMtu(131)
-                g.discoverServices()
+                servicesDiscovered = false
+                if (!g.requestMtu(131)) {
+                    triggerDiscoverServicesOnce(g)
+                } else {
+                    scope.launch {
+                        delay(800L)
+                        if (!servicesDiscovered && gatt === g) {
+                            triggerDiscoverServicesOnce(g)
+                        }
+                    }
+                }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 val shouldAutoRetry = !userInitiatedDisconnect
                 disconnectInternal(
@@ -504,6 +524,10 @@ object CoolerBleManager {
                     _uiState.update { it.copy(lastError = "Mất kết nối BLE (status=$status)") }
                 }
             }
+        }
+
+        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+            triggerDiscoverServicesOnce(g)
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
