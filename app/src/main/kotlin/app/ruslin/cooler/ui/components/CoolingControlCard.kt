@@ -8,8 +8,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,7 +54,13 @@ fun CoolingControlCard(
     onRememberLastSetupChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var sliderFan by remember(fanPct) { mutableFloatStateOf(fanPct.toFloat()) }
+    var sliderFan by remember { mutableFloatStateOf(fanPct.toFloat()) }
+    var isDraggingFan by remember { mutableStateOf(false) }
+    LaunchedEffect(fanPct, isDraggingFan) {
+        if (!isDraggingFan) {
+            sliderFan = fanPct.toFloat()
+        }
+    }
     val isTurbo = currentMode == CoolerMode.CUSTOM && fanPct >= 98
     val cardBackdrop = rememberGlassBackdrop()
 
@@ -106,8 +114,14 @@ fun CoolingControlCard(
         Spacer(modifier = Modifier.height(8.dp))
         LiquidSlider(
             value = sliderFan,
-            onValueChange = { sliderFan = it },
-            onValueChangeFinished = { onFanSpeedChange(it.roundToInt()) },
+            onValueChange = {
+                isDraggingFan = true
+                sliderFan = it
+            },
+            onValueChangeFinished = {
+                isDraggingFan = false
+                onFanSpeedChange(it.roundToInt())
+            },
             backdrop = cardBackdrop,
             valueRange = 0f..100f,
             accentColor = CoolerPalette.ArcticCyan,

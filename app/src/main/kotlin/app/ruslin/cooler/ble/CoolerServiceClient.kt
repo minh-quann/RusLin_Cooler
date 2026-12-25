@@ -10,6 +10,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.os.SystemClock
 import app.ruslin.cooler.core.ConnectionState
 import app.ruslin.cooler.core.CoolerMode
 import app.ruslin.cooler.core.CoolerStatus
@@ -28,6 +29,8 @@ import kotlinx.coroutines.flow.asStateFlow
  * UI-process IPC client binding to [CoolerForegroundService] in the `:ble` process.
  */
 object CoolerServiceClient {
+    private const val IPC_HOLD_MS = 400L
+
     private val _uiState = MutableStateFlow(CoolerUiState())
     val uiState: StateFlow<CoolerUiState> = _uiState.asStateFlow()
 
@@ -36,10 +39,60 @@ object CoolerServiceClient {
     private var autoConnectOnBind: Boolean = false
     private var isBound: Boolean = false
 
+    private var lastNonZeroBrightness: Int = 100
+    private var pendingPower: Boolean? = null
+    private var pendingPowerUntilMs: Long = 0L
+    private var pendingMode: CoolerMode? = null
+    private var pendingModeUntilMs: Long = 0L
+    private var pendingFanPct: Int? = null
+    private var pendingFanUntilMs: Long = 0L
+    private var pendingLed: LedState? = null
+    private var pendingLedUntilMs: Long = 0L
+
     private val incomingHandler = object : Handler(Looper.getMainLooper()) {
         override fun handleMessage(msg: Message) {
             if (msg.what == CoolerForegroundService.MSG_STATE_UPDATE) {
-                _uiState.value = decodeStateBundle(msg.data)
+                val incoming = decodeStateBundle(msg.data)
+                if (incoming.connectionState != ConnectionState.CONNECTED) {
+                    clearPendingIpc()
+                    _uiState.value = incoming
+                    return
+                }
+                val now = SystemClock.uptimeMillis()
+                if (pendingPower != null && (incoming.status.powerOn == pendingPower || now >= pendingPowerUntilMs)) {
+                    pendingPower = null
+                }
+                if (pendingMode != null && (incoming.status.mode == pendingMode || now >= pendingModeUntilMs)) {
+                    pendingMode = null
+                }
+                if (pendingFanPct != null && (incoming.status.fanPct == pendingFanPct || now >= pendingFanUntilMs)) {
+                    pendingFanPct = null
+                }
+                val pLed = pendingLed
+                val effectiveLed = if (pLed != null) {
+                    val matches = incoming.led.mode == pLed.mode &&
+                        incoming.led.brightness == pLed.brightness &&
+                        (!pLed.mode.supportsColor || (incoming.led.r == pLed.r && incoming.led.g == pLed.g && incoming.led.b == pLed.b))
+                    if (matches || now >= pendingLedUntilMs) {
+                        pendingLed = null
+                        incoming.led
+                    } else {
+                        pLed
+                    }
+                } else {
+                    incoming.led
+                }
+                if (effectiveLed.brightness > 0) {
+                    lastNonZeroBrightness = effectiveLed.brightness
+                }
+                _uiState.value = incoming.copy(
+                    status = incoming.status.copy(
+                        powerOn = pendingPower ?: incoming.status.powerOn,
+                        mode = pendingMode ?: incoming.status.mode,
+                        fanPct = pendingFanPct ?: incoming.status.fanPct,
+                    ),
+                    led = effectiveLed,
+                )
             }
         }
     }
@@ -101,18 +154,120 @@ object CoolerServiceClient {
         send(CoolerForegroundService.MSG_CONNECT, data = b)
     }
 
-    fun disconnect() = send(CoolerForegroundService.MSG_DISCONNECT)
-    fun setPower(on: Boolean) = send(CoolerForegroundService.MSG_SET_POWER, arg1 = if (on) 1 else 0)
-    fun setMode(mode: CoolerMode) = send(CoolerForegroundService.MSG_SET_MODE, arg1 = mode.code)
-    fun setFanSpeed(pct: Int) = send(CoolerForegroundService.MSG_SET_FAN, arg1 = pct)
-    fun setTurbo(enabled: Boolean) = send(CoolerForegroundService.MSG_SET_TURBO, arg1 = if (enabled) 1 else 0)
-    fun setDndLightOff(enabled: Boolean) = send(CoolerForegroundService.MSG_SET_DND, arg1 = if (enabled) 1 else 0)
-    fun setLedMode(mode: LedMode) = send(CoolerForegroundService.MSG_SET_LED_MODE, arg1 = mode.code)
+    private fun clearPendingIpc() {
+        pendingPower = null
+        pendingMode = null
+        pendingFanPct = null
+        pendingLed = null
+    }
+
+    fun disconnect() {
+        clearPendingIpc()
+        send(CoolerForegroundService.MSG_DISCONNECT)
+    }
+
+    fun setPower(on: Boolean) {
+        send(CoolerForegroundService.MSG_SET_POWER, arg1 = if (on) 1 else 0)
+        if (_uiState.value.connectionState == ConnectionState.CONNECTED) {
+            pendingPower = on
+            pendingPowerUntilMs = SystemClock.uptimeMillis() + IPC_HOLD_MS
+            _uiState.value = _uiState.value.copy(
+                status = _uiState.value.status.copy(powerOn = on),
+            )
+        }
+    }
+
+    fun setMode(mode: CoolerMode) {
+        send(CoolerForegroundService.MSG_SET_MODE, arg1 = mode.code)
+        if (_uiState.value.connectionState == ConnectionState.CONNECTED) {
+            pendingMode = mode
+            pendingModeUntilMs = SystemClock.uptimeMillis() + IPC_HOLD_MS
+            if (mode != CoolerMode.CUSTOM) pendingFanPct = null
+            _uiState.value = _uiState.value.copy(
+                status = _uiState.value.status.copy(mode = mode),
+            )
+        }
+    }
+
+    fun setFanSpeed(pct: Int) {
+        val clamped = pct.coerceIn(0, 100)
+        send(CoolerForegroundService.MSG_SET_FAN, arg1 = clamped)
+        if (_uiState.value.connectionState == ConnectionState.CONNECTED) {
+            val until = SystemClock.uptimeMillis() + IPC_HOLD_MS
+            pendingMode = CoolerMode.CUSTOM
+            pendingModeUntilMs = until
+            pendingFanPct = clamped
+            pendingFanUntilMs = until
+            _uiState.value = _uiState.value.copy(
+                status = _uiState.value.status.copy(mode = CoolerMode.CUSTOM, fanPct = clamped),
+            )
+        }
+    }
+
+    fun setTurbo(enabled: Boolean) {
+        send(CoolerForegroundService.MSG_SET_TURBO, arg1 = if (enabled) 1 else 0)
+        if (_uiState.value.connectionState == ConnectionState.CONNECTED) {
+            val target = if (enabled) 100 else 50
+            val until = SystemClock.uptimeMillis() + IPC_HOLD_MS
+            pendingMode = CoolerMode.CUSTOM
+            pendingModeUntilMs = until
+            pendingFanPct = target
+            pendingFanUntilMs = until
+            _uiState.value = _uiState.value.copy(
+                status = _uiState.value.status.copy(mode = CoolerMode.CUSTOM, fanPct = target),
+            )
+        }
+    }
+
+    fun setDndLightOff(enabled: Boolean) {
+        send(CoolerForegroundService.MSG_SET_DND, arg1 = if (enabled) 1 else 0)
+        if (_uiState.value.connectionState == ConnectionState.CONNECTED) {
+            val targetB = if (enabled) 0 else lastNonZeroBrightness.coerceIn(10, 100)
+            val nextLed = _uiState.value.led.copy(brightness = targetB)
+            pendingLed = nextLed
+            pendingLedUntilMs = SystemClock.uptimeMillis() + IPC_HOLD_MS
+            _uiState.value = _uiState.value.copy(led = nextLed)
+        }
+    }
+
+    fun setLedMode(mode: LedMode) {
+        send(CoolerForegroundService.MSG_SET_LED_MODE, arg1 = mode.code)
+        if (_uiState.value.connectionState == ConnectionState.CONNECTED) {
+            val cur = _uiState.value.led
+            val b = if (cur.brightness == 0) lastNonZeroBrightness else cur.brightness
+            val nextLed = cur.copy(mode = mode, brightness = b)
+            pendingLed = nextLed
+            pendingLedUntilMs = SystemClock.uptimeMillis() + IPC_HOLD_MS
+            _uiState.value = _uiState.value.copy(led = nextLed)
+        }
+    }
+
     fun setLedColor(r: Int, g: Int, b: Int) {
         val packed = ((r and 0xFF) shl 16) or ((g and 0xFF) shl 8) or (b and 0xFF)
         send(CoolerForegroundService.MSG_SET_LED_COLOR, arg1 = packed)
+        if (_uiState.value.connectionState == ConnectionState.CONNECTED) {
+            val cur = _uiState.value.led
+            val bright = if (cur.brightness == 0) lastNonZeroBrightness else cur.brightness
+            val mode = if (cur.mode.supportsColor) cur.mode else LedMode.MONO
+            val nextLed = cur.copy(brightness = bright, mode = mode, r = r, g = g, b = b)
+            pendingLed = nextLed
+            pendingLedUntilMs = SystemClock.uptimeMillis() + IPC_HOLD_MS
+            _uiState.value = _uiState.value.copy(led = nextLed)
+        }
     }
-    fun setLedBrightness(pct: Int) = send(CoolerForegroundService.MSG_SET_LED_BRIGHTNESS, arg1 = pct)
+
+    fun setLedBrightness(pct: Int) {
+        val clamped = pct.coerceIn(0, 100)
+        send(CoolerForegroundService.MSG_SET_LED_BRIGHTNESS, arg1 = clamped)
+        if (_uiState.value.connectionState == ConnectionState.CONNECTED) {
+            if (clamped > 0) lastNonZeroBrightness = clamped
+            val nextLed = _uiState.value.led.copy(brightness = clamped)
+            pendingLed = nextLed
+            pendingLedUntilMs = SystemClock.uptimeMillis() + IPC_HOLD_MS
+            _uiState.value = _uiState.value.copy(led = nextLed)
+        }
+    }
+
     fun updateSmartGuard(config: SmartGuardConfig) {
         val b = Bundle().apply {
             putBoolean(CoolerForegroundService.KEY_ANTI_COND, config.antiCondensation)
@@ -123,9 +278,13 @@ object CoolerServiceClient {
             arg2 = config.targetPhoneC,
             data = b,
         )
+        _uiState.value = _uiState.value.copy(smartGuard = config)
     }
-    fun setRememberLastSetup(enabled: Boolean) =
+
+    fun setRememberLastSetup(enabled: Boolean) {
         send(CoolerForegroundService.MSG_SET_REMEMBER_SETUP, arg1 = if (enabled) 1 else 0)
+        _uiState.value = _uiState.value.copy(rememberLastSetup = enabled)
+    }
 
     private fun send(
         what: Int,

@@ -18,8 +18,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -73,7 +75,13 @@ fun LedControlCard(
     onBrightnessChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var brightnessSlider by remember(led.brightness) { mutableFloatStateOf(led.brightness.toFloat()) }
+    var brightnessSlider by remember { mutableFloatStateOf(led.brightness.toFloat()) }
+    var isDraggingBrightness by remember { mutableStateOf(false) }
+    LaunchedEffect(led.brightness, isDraggingBrightness) {
+        if (!isDraggingBrightness) {
+            brightnessSlider = led.brightness.toFloat()
+        }
+    }
     val cardBackdrop = rememberGlassBackdrop()
 
     LiquidCard(
@@ -184,8 +192,14 @@ fun LedControlCard(
         Spacer(modifier = Modifier.height(8.dp))
         LiquidSlider(
             value = brightnessSlider,
-            onValueChange = { brightnessSlider = it },
-            onValueChangeFinished = { onBrightnessChange(it.roundToInt()) },
+            onValueChange = {
+                isDraggingBrightness = true
+                brightnessSlider = it
+            },
+            onValueChangeFinished = {
+                isDraggingBrightness = false
+                onBrightnessChange(it.roundToInt())
+            },
             backdrop = cardBackdrop,
             valueRange = 0f..100f,
             accentColor = Color(led.r, led.g, led.b),

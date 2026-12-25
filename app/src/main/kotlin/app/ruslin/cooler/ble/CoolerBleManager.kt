@@ -77,6 +77,7 @@ object CoolerBleManager {
     private const val KEY_SMART_ENABLED = "setup_smart_enabled"
     private const val KEY_SMART_TARGET_C = "setup_smart_target_c"
     private const val KEY_SMART_ANTI_COND = "setup_smart_anti_cond"
+    private const val PENDING_CMD_HOLD_MS = 1_600L
 
     private data class SavedSetup(
         val hasSaved: Boolean = false,
@@ -108,6 +109,22 @@ object CoolerBleManager {
     private var lastReportedPowerOn: Boolean? = null
     private var lastReportedMode: CoolerMode? = null
     private var lastSmartGuardApplyMs: Long = 0L
+
+    @Volatile
+    private var pendingPower: Boolean? = null
+    private var pendingPowerUntilMs: Long = 0L
+
+    @Volatile
+    private var pendingMode: CoolerMode? = null
+    private var pendingModeUntilMs: Long = 0L
+
+    @Volatile
+    private var pendingFanPct: Int? = null
+    private var pendingFanUntilMs: Long = 0L
+
+    @Volatile
+    private var pendingLed: LedState? = null
+    private var pendingLedUntilMs: Long = 0L
 
     @Volatile
     private var initialStatusProbe: CompletableDeferred<CoolerStatus>? = null
@@ -464,6 +481,7 @@ object CoolerBleManager {
         activeDeviceId = null
         lastReportedPowerOn = null
         lastReportedMode = null
+        clearPendingCommands()
         initialStatusProbe?.cancel()
         initialStatusProbe = null
         initialLedProbe?.cancel()
@@ -602,6 +620,17 @@ object CoolerBleManager {
         }
     }
 
+    private fun clearPendingCommands() {
+        pendingPower = null
+        pendingPowerUntilMs = 0L
+        pendingMode = null
+        pendingModeUntilMs = 0L
+        pendingFanPct = null
+        pendingFanUntilMs = 0L
+        pendingLed = null
+        pendingLedUntilMs = 0L
+    }
+
     private fun cancelRestore(resumePolling: Boolean) {
         restoreJob?.cancel()
         restoreJob = null
@@ -676,6 +705,7 @@ object CoolerBleManager {
         includePowerCommand: Boolean,
     ) {
         restoringSetup = true
+        clearPendingCommands()
         pollJob?.cancel()
         pollJob = null
         // Drain stale poll frames so writeQueue starts clean with the restore sequence
@@ -751,6 +781,9 @@ object CoolerBleManager {
     }
 
     private fun handleIncomingNotification(bytes: ByteArray) {
+        val now = SystemClock.uptimeMillis()
+        // Unsolicited physical cooler button push carries seq=0, ts_hi=0 in bytes[9..10]
+        val isHardwarePush = bytes.size >= 11 && bytes[9].toInt() == 0 && bytes[10].toInt() == 0
         when (val pkt = CoolerNative.decodeFrame(bytes)) {
             is DecodedBlePacket.Status -> {
                 initialStatusProbe?.complete(pkt.status)
@@ -760,24 +793,44 @@ object CoolerBleManager {
                 val cHist = if (uiForeground) CoolerNative.getCoolerHistory() else _uiState.value.coolerHistory
                 val pHist = if (uiForeground) CoolerNative.getPhoneHistory() else _uiState.value.phoneHistoryDc
                 val isRestoring = restoringSetup
-                if (!isRestoring) {
+                if (isHardwarePush) {
+                    pendingPower = null
+                    pendingMode = null
+                    pendingFanPct = null
+                } else {
+                    if (pendingPower != null && (pkt.status.powerOn == pendingPower || now >= pendingPowerUntilMs)) {
+                        pendingPower = null
+                    }
+                    if (pendingMode != null && (pkt.status.mode == pendingMode || now >= pendingModeUntilMs)) {
+                        pendingMode = null
+                    }
+                    if (pendingFanPct != null && (pkt.status.fanPct == pendingFanPct || now >= pendingFanUntilMs)) {
+                        pendingFanPct = null
+                    }
+                }
+                val effectiveStatus = pkt.status.copy(
+                    powerOn = pendingPower ?: pkt.status.powerOn,
+                    mode = pendingMode ?: pkt.status.mode,
+                    fanPct = pendingFanPct ?: pkt.status.fanPct,
+                )
+                if (!isRestoring && (isHardwarePush || (pendingPower == null && pendingMode == null))) {
                     // Sync hardware-initiated physical button changes (ignoring SmartGuard auto-adjusts)
                     val changedByDevice = lastReportedMode != null &&
-                        (pkt.status.mode != lastReportedMode || pkt.status.powerOn != lastReportedPowerOn)
+                        (effectiveStatus.mode != lastReportedMode || effectiveStatus.powerOn != lastReportedPowerOn)
                     if (changedByDevice) {
-                        val recentlySmartGuard = (SystemClock.uptimeMillis() - lastSmartGuardApplyMs) < 2_500L
+                        val recentlySmartGuard = (now - lastSmartGuardApplyMs) < 2_500L
                         if (!recentlySmartGuard) {
                             updateSavedSetup {
                                 it.copy(
-                                    powerOn = pkt.status.powerOn,
-                                    mode = pkt.status.mode,
-                                    fanPct = if (pkt.status.mode == CoolerMode.CUSTOM) pkt.status.fanPct else it.fanPct,
+                                    powerOn = effectiveStatus.powerOn,
+                                    mode = effectiveStatus.mode,
+                                    fanPct = if (effectiveStatus.mode == CoolerMode.CUSTOM) effectiveStatus.fanPct else it.fanPct,
                                 )
                             }
                         }
                     }
-                    lastReportedPowerOn = pkt.status.powerOn
-                    lastReportedMode = pkt.status.mode
+                    lastReportedPowerOn = effectiveStatus.powerOn
+                    lastReportedMode = effectiveStatus.mode
                 }
                 _uiState.update { state ->
                     val mergedStatus = if (isRestoring) {
@@ -787,7 +840,7 @@ object CoolerBleManager {
                             fanPct = state.status.fanPct,
                         )
                     } else {
-                        pkt.status
+                        effectiveStatus
                     }
                     state.copy(
                         status = mergedStatus,
@@ -798,13 +851,24 @@ object CoolerBleManager {
                 }
                 appContext?.let { CoolerForegroundService.updateNotification(it, _uiState.value) }
                 if (!isRestoring) {
-                    maybeRunSmartGuard(pkt.status.powerOn, pkt.status.tempC, phone.maxTempDc)
+                    maybeRunSmartGuard(effectiveStatus.powerOn, effectiveStatus.tempC, phone.maxTempDc)
                 }
             }
 
             is DecodedBlePacket.Led -> {
                 initialLedProbe?.complete(pkt.led)
                 if (restoringSetup) return
+                val pending = pendingLed
+                if (pending != null) {
+                    val matches = pkt.led.mode == pending.mode &&
+                        pkt.led.brightness == pending.brightness &&
+                        (!pending.mode.supportsColor || (pkt.led.r == pending.r && pkt.led.g == pending.g && pkt.led.b == pending.b))
+                    if (matches || now >= pendingLedUntilMs) {
+                        pendingLed = null
+                    } else {
+                        return
+                    }
+                }
                 if (pkt.led.brightness > 0) {
                     lastNonZeroBrightness = pkt.led.brightness
                 }
@@ -902,6 +966,12 @@ object CoolerBleManager {
     fun setPower(on: Boolean) {
         val devId = activeDeviceId ?: return
         cancelRestore(resumePolling = false)
+        pendingPower = on
+        pendingPowerUntilMs = SystemClock.uptimeMillis() + PENDING_CMD_HOLD_MS
+        if (!on) {
+            pendingMode = null
+            pendingFanPct = null
+        }
         lastReportedPowerOn = on
         // Only update powerOn in savedSetup; keep saved mode/fan/LED intact across OFF -> ON
         updateSavedSetup { it.copy(powerOn = on) }
@@ -923,6 +993,11 @@ object CoolerBleManager {
         if (persist) {
             cancelRestore(resumePolling = true)
         }
+        pendingMode = mode
+        pendingModeUntilMs = SystemClock.uptimeMillis() + PENDING_CMD_HOLD_MS
+        if (mode != CoolerMode.CUSTOM) {
+            pendingFanPct = null
+        }
         lastReportedMode = mode
         enqueueFrame(CoolerNative.buildSetMode(devId, nextSeq(), nextTs(), mode))
         _uiState.update { it.copy(status = it.status.copy(mode = mode)) }
@@ -936,8 +1011,13 @@ object CoolerBleManager {
         if (persist) {
             cancelRestore(resumePolling = true)
         }
-        lastReportedMode = CoolerMode.CUSTOM
         val clamped = pct.coerceIn(0, 100)
+        val now = SystemClock.uptimeMillis()
+        pendingMode = CoolerMode.CUSTOM
+        pendingModeUntilMs = now + PENDING_CMD_HOLD_MS
+        pendingFanPct = clamped
+        pendingFanUntilMs = now + PENDING_CMD_HOLD_MS
+        lastReportedMode = CoolerMode.CUSTOM
         if (_uiState.value.status.mode != CoolerMode.CUSTOM) {
             enqueueFrame(CoolerNative.buildSetMode(devId, nextSeq(), nextTs(), CoolerMode.CUSTOM))
         }
@@ -1001,6 +1081,15 @@ object CoolerBleManager {
         val clampedR = r.coerceIn(0, 255)
         val clampedG = g.coerceIn(0, 255)
         val clampedBlue = b.coerceIn(0, 255)
+        pendingLed = LedState(
+            brightness = clampedB,
+            mode = mode,
+            speed = speed,
+            r = clampedR,
+            g = clampedG,
+            b = clampedBlue,
+        )
+        pendingLedUntilMs = SystemClock.uptimeMillis() + PENDING_CMD_HOLD_MS
         enqueueFrame(
             CoolerNative.buildSetLed(
                 devId = devId,
