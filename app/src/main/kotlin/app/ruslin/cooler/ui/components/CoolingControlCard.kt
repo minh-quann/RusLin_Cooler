@@ -56,12 +56,12 @@ fun CoolingControlCard(
 ) {
     var sliderFan by remember { mutableFloatStateOf(fanPct.toFloat()) }
     var isDraggingFan by remember { mutableStateOf(false) }
-    LaunchedEffect(fanPct, isDraggingFan) {
+    LaunchedEffect(fanPct) {
         if (!isDraggingFan) {
             sliderFan = fanPct.toFloat()
         }
     }
-    val isTurbo = currentMode == CoolerMode.CUSTOM && fanPct >= 98
+    val isTurbo = currentMode == CoolerMode.CUSTOM && sliderFan.roundToInt() >= 98
     val cardBackdrop = rememberGlassBackdrop()
 
     LiquidCard(

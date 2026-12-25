@@ -77,7 +77,7 @@ fun LedControlCard(
 ) {
     var brightnessSlider by remember { mutableFloatStateOf(led.brightness.toFloat()) }
     var isDraggingBrightness by remember { mutableStateOf(false) }
-    LaunchedEffect(led.brightness, isDraggingBrightness) {
+    LaunchedEffect(led.brightness) {
         if (!isDraggingBrightness) {
             brightnessSlider = led.brightness.toFloat()
         }
