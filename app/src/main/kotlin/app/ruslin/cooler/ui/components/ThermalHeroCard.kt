@@ -82,7 +82,7 @@ fun ThermalHeroCard(
 
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    text = "CÔNG SUẤT",
+                    text = "CÔNG SUẤT (ƯỚC TÍNH)",
                     color = appearance.secondaryInk,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -90,14 +90,23 @@ fun ThermalHeroCard(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = if (connected) "${status.watts}W" else "--W",
+                    text = when {
+                        !connected -> "--W"
+                        !status.powerOn -> "0W"
+                        else -> "~${status.watts}W"
+                    },
                     color = appearance.ink,
                     fontSize = 32.sp,
                     fontWeight = FontWeight.Bold,
                 )
                 if (connected && status.voltageDv > 0) {
                     val vText = String.format(Locale.US, "%.1fV", status.voltageVolts)
-                    val tag = if (status.isPdFastPower) "PD · $vText" else "USB · $vText"
+                    val tag = if (status.powerOn) {
+                        val rail = if (status.isPdFastPower) "PD" else "USB"
+                        "$rail · $vText · ${status.mode.label}"
+                    } else {
+                        "Đang tắt · $vText"
+                    }
                     Text(
                         text = tag,
                         color = if (status.isPdFastPower) CoolerPalette.ArcticCyan else CoolerPalette.WarmAmber,

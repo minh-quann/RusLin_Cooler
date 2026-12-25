@@ -303,7 +303,7 @@ pub unsafe extern "C" fn Java_app_ruslin_cooler_core_CoolerNative_nativeDecodeFr
     };
     match decoded {
         protocol::DecodedFrame::Status(s) => {
-            let watts = telemetry::estimate_watts(s.power_on, s.voltage_dv, s.mode, s.fan_pct);
+            let watts = telemetry::estimate_watts(s.power_on, s.voltage_dv, s.mode, s.fan_pct, s.temp_c);
             new_jni_int_array(
                 env,
                 &[

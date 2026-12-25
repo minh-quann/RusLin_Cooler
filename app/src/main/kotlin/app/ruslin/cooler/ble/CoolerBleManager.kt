@@ -22,6 +22,7 @@ import android.os.SystemClock
 import app.ruslin.cooler.core.ConnectionState
 import app.ruslin.cooler.core.CoolerMode
 import app.ruslin.cooler.core.CoolerNative
+import app.ruslin.cooler.core.CoolerStatus
 import app.ruslin.cooler.core.CoolerUiState
 import app.ruslin.cooler.core.DecodedBlePacket
 import app.ruslin.cooler.core.LedMode
@@ -30,6 +31,7 @@ import app.ruslin.cooler.core.PhoneThermalState
 import app.ruslin.cooler.core.ScannedCoolerDevice
 import app.ruslin.cooler.core.SmartGuardConfig
 import app.ruslin.cooler.service.CoolerForegroundService
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -42,6 +44,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -102,6 +105,15 @@ object CoolerBleManager {
     private var activeDeviceId: ByteArray? = null
     private var lastNonZeroBrightness: Int = 100
     private var savedSetup: SavedSetup = SavedSetup()
+    private var lastReportedPowerOn: Boolean? = null
+    private var lastReportedMode: CoolerMode? = null
+    private var lastSmartGuardApplyMs: Long = 0L
+
+    @Volatile
+    private var initialStatusProbe: CompletableDeferred<CoolerStatus>? = null
+
+    @Volatile
+    private var initialLedProbe: CompletableDeferred<LedState>? = null
 
     @Volatile
     private var restoringSetup: Boolean = false
@@ -446,6 +458,12 @@ object CoolerBleManager {
         pollJob = null
         writeChar = null
         activeDeviceId = null
+        lastReportedPowerOn = null
+        lastReportedMode = null
+        initialStatusProbe?.cancel()
+        initialStatusProbe = null
+        initialLedProbe?.cancel()
+        initialLedProbe = null
         CoolerNative.resetSmartControl()
         CoolerNative.clearTempHistory()
 
@@ -576,7 +594,52 @@ object CoolerBleManager {
         restoreJob = scope.launch {
             val devId = activeDeviceId ?: return@launch
             if (_uiState.value.rememberLastSetup && savedSetup.hasSaved) {
-                applySavedSetupSequence(devId, savedSetup, includePowerCommand = true)
+                val statusDeferred = CompletableDeferred<CoolerStatus>()
+                val ledDeferred = CompletableDeferred<LedState>()
+                initialStatusProbe = statusDeferred
+                initialLedProbe = ledDeferred
+                enqueueFrame(CoolerNative.buildPollStatus(devId, nextSeq(), nextTs()))
+                delay(100L)
+                enqueueFrame(CoolerNative.buildPollLed(devId, nextSeq(), nextTs()))
+                val liveStatus = withTimeoutOrNull(700L) { statusDeferred.await() }
+                val liveLed = withTimeoutOrNull(400L) { ledDeferred.await() }
+                initialStatusProbe = null
+                initialLedProbe = null
+
+                when {
+                    liveStatus == null -> {
+                        applySavedSetupSequence(devId, savedSetup, includePowerCommand = true)
+                    }
+                    !liveStatus.powerOn -> {
+                        if (savedSetup.powerOn) {
+                            applySavedSetupSequence(devId, savedSetup, includePowerCommand = true)
+                        } else {
+                            startPollingLoop()
+                        }
+                    }
+                    liveStatus.mode != CoolerMode.L3 && liveStatus.mode != savedSetup.mode -> {
+                        // Respect physical button changes made on the cooler while disconnected
+                        updateSavedSetup {
+                            it.copy(
+                                powerOn = true,
+                                mode = liveStatus.mode,
+                                fanPct = if (liveStatus.mode == CoolerMode.CUSTOM) liveStatus.fanPct else it.fanPct,
+                            )
+                        }
+                        startPollingLoop()
+                    }
+                    else -> {
+                        val needsModeOrFan = savedSetup.mode != liveStatus.mode ||
+                            (savedSetup.mode == CoolerMode.CUSTOM && savedSetup.fanPct != liveStatus.fanPct)
+                        val needsLed = liveLed != null &&
+                            (liveLed.brightness != savedSetup.ledBrightness || liveLed.mode != savedSetup.ledMode)
+                        if (savedSetup.powerOn && (needsModeOrFan || needsLed)) {
+                            applySavedSetupSequence(devId, savedSetup, includePowerCommand = false)
+                        } else {
+                            startPollingLoop()
+                        }
+                    }
+                }
             } else {
                 startPollingLoop()
             }
@@ -596,10 +659,13 @@ object CoolerBleManager {
         }
         try {
             if (includePowerCommand && !setup.powerOn) {
+                lastReportedPowerOn = false
                 _uiState.update { it.copy(status = it.status.copy(powerOn = false)) }
                 enqueueFrame(CoolerNative.buildSetPower(devId, nextSeq(), nextTs(), false))
                 delay(300L)
             } else {
+                lastReportedPowerOn = true
+                lastReportedMode = setup.mode
                 _uiState.update { state ->
                     state.copy(
                         status = state.status.copy(
@@ -617,9 +683,11 @@ object CoolerBleManager {
                         ),
                     )
                 }
-                enqueueFrame(CoolerNative.buildSetPower(devId, nextSeq(), nextTs(), true))
-                // Wait for Kiri TH28 MCU internal power-on reset (~240ms) to settle
-                delay(450L)
+                if (includePowerCommand) {
+                    enqueueFrame(CoolerNative.buildSetPower(devId, nextSeq(), nextTs(), true))
+                    // Wait for Kiri TH28 MCU internal power-on reset (~240ms) to settle
+                    delay(450L)
+                }
                 enqueueFrame(CoolerNative.buildSetMode(devId, nextSeq(), nextTs(), setup.mode))
                 delay(140L)
                 if (setup.mode == CoolerMode.CUSTOM) {
@@ -661,12 +729,32 @@ object CoolerBleManager {
     private fun handleIncomingNotification(bytes: ByteArray) {
         when (val pkt = CoolerNative.decodeFrame(bytes)) {
             is DecodedBlePacket.Status -> {
+                initialStatusProbe?.complete(pkt.status)
                 val phone = readPhoneThermalWithFallback()
                 CoolerNative.pushTempSample(pkt.status.tempC, phone.maxTempDc)
                 // Skip allocating history arrays when the UI is in background
                 val cHist = if (uiForeground) CoolerNative.getCoolerHistory() else _uiState.value.coolerHistory
                 val pHist = if (uiForeground) CoolerNative.getPhoneHistory() else _uiState.value.phoneHistoryDc
                 val isRestoring = restoringSetup
+                if (!isRestoring) {
+                    // Sync hardware-initiated physical button changes (ignoring SmartGuard auto-adjusts)
+                    val changedByDevice = lastReportedMode != null &&
+                        (pkt.status.mode != lastReportedMode || pkt.status.powerOn != lastReportedPowerOn)
+                    if (changedByDevice) {
+                        val recentlySmartGuard = (SystemClock.uptimeMillis() - lastSmartGuardApplyMs) < 2_500L
+                        if (!recentlySmartGuard) {
+                            updateSavedSetup {
+                                it.copy(
+                                    powerOn = pkt.status.powerOn,
+                                    mode = pkt.status.mode,
+                                    fanPct = if (pkt.status.mode == CoolerMode.CUSTOM) pkt.status.fanPct else it.fanPct,
+                                )
+                            }
+                        }
+                    }
+                    lastReportedPowerOn = pkt.status.powerOn
+                    lastReportedMode = pkt.status.mode
+                }
                 _uiState.update { state ->
                     val mergedStatus = if (isRestoring) {
                         pkt.status.copy(
@@ -691,6 +779,7 @@ object CoolerBleManager {
             }
 
             is DecodedBlePacket.Led -> {
+                initialLedProbe?.complete(pkt.led)
                 if (restoringSetup) return
                 if (pkt.led.brightness > 0) {
                     lastNonZeroBrightness = pkt.led.brightness
@@ -712,6 +801,7 @@ object CoolerBleManager {
             nowMs = SystemClock.uptimeMillis(),
         )
         if (!decision.shouldApply) return
+        lastSmartGuardApplyMs = SystemClock.uptimeMillis()
         if (decision.targetMode == CoolerMode.CUSTOM) {
             setFanSpeed(decision.targetFanPct, persist = false)
         } else {
@@ -788,6 +878,7 @@ object CoolerBleManager {
     fun setPower(on: Boolean) {
         val devId = activeDeviceId ?: return
         cancelRestore(resumePolling = false)
+        lastReportedPowerOn = on
         // Only update powerOn in savedSetup; keep saved mode/fan/LED intact across OFF -> ON
         updateSavedSetup { it.copy(powerOn = on) }
         if (on && _uiState.value.rememberLastSetup && savedSetup.hasSaved) {
@@ -808,6 +899,7 @@ object CoolerBleManager {
         if (persist) {
             cancelRestore(resumePolling = true)
         }
+        lastReportedMode = mode
         enqueueFrame(CoolerNative.buildSetMode(devId, nextSeq(), nextTs(), mode))
         _uiState.update { it.copy(status = it.status.copy(mode = mode)) }
         if (persist) {
@@ -820,6 +912,7 @@ object CoolerBleManager {
         if (persist) {
             cancelRestore(resumePolling = true)
         }
+        lastReportedMode = CoolerMode.CUSTOM
         val clamped = pct.coerceIn(0, 100)
         if (_uiState.value.status.mode != CoolerMode.CUSTOM) {
             enqueueFrame(CoolerNative.buildSetMode(devId, nextSeq(), nextTs(), CoolerMode.CUSTOM))
